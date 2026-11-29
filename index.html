@@ -588,6 +588,7 @@
     const v = usernameInput.value.trim().slice(0,10);
     if(!v) return;
     setUsername(v);
+    updateRankName(v);
     rankStatus.textContent = 'ユーザーネームを保存しました';
     setTimeout(()=>{ if(rankStatus.textContent==='ユーザーネームを保存しました') rankStatus.textContent=''; }, 1500);
   });
@@ -596,16 +597,45 @@
     return sec.toFixed(1);
   }
 
+  // 端末ごとの固定ID(1人=1記録のドキュメントIDに使う)
+  function getUserId(){
+    let id='';
+    try{ id = localStorage.getItem('arakiUid')||''; }catch(e){}
+    if(!id){
+      id = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2,10);
+      try{ localStorage.setItem('arakiUid', id); }catch(e){}
+    }
+    return id;
+  }
+
+  // 最高記録1つだけ保存:既存の記録より長い時だけ上書き
   function submitScore(timeSec){
     if(!db || timeSec < 1) return;
     const name = ensureUsername();
     const weekKey = getWeekKey(new Date());
-    db.collection('rankings').add({
-      name: name,
-      time: Math.round(timeSec*10)/10,
-      weekKey: weekKey,
-      ts: firebase.firestore.FieldValue.serverTimestamp()
+    const time = Math.round(timeSec*10)/10;
+    const ref = db.collection('rankings').doc(getUserId());
+    db.runTransaction(tx=>{
+      return tx.get(ref).then(snap=>{
+        if(!snap.exists){
+          tx.set(ref, { name:name, time:time, weekKey:weekKey, ts: firebase.firestore.FieldValue.serverTimestamp() });
+        }else{
+          const old = Number(snap.data().time)||0;
+          if(time > old){
+            tx.set(ref, { name:name, time:time, weekKey:weekKey, ts: firebase.firestore.FieldValue.serverTimestamp() });
+          }
+        }
+      });
     }).catch(e=>console.error('submitScore failed', e));
+  }
+
+  // 名前を変えたら、ランキング上の自分の名前も更新
+  function updateRankName(name){
+    if(!db) return;
+    const ref = db.collection('rankings').doc(getUserId());
+    ref.get().then(snap=>{
+      if(snap.exists) return ref.update({ name:name });
+    }).catch(e=>console.error('updateRankName failed', e));
   }
 
   function loadRanking(){
@@ -615,7 +645,7 @@
     document.getElementById('weekLabel').textContent = '全期間ランキング TOP20';
     db.collection('rankings')
       .orderBy('time','desc')
-      .limit(20)
+      .limit(200)
       .get()
       .then(snap=>{
         if(snap.empty){
@@ -623,10 +653,19 @@
           return;
         }
         rankStatus.textContent = '';
-        let i=0;
+        // 同じ名前は最高記録1件だけ表示(過去に溜まった複数記録もまとめる)
+        const seen = new Set();
+        const rows = [];
         snap.forEach(doc=>{
-          i++;
           const d = doc.data();
+          const key = String(d.name||'???');
+          if(seen.has(key)) return;
+          seen.add(key);
+          rows.push(d);
+        });
+        let i=0;
+        rows.slice(0,20).forEach(d=>{
+          i++;
           const li = document.createElement('li');
           li.innerHTML = '<span class="rk">'+i+'</span><span class="nm">'+escapeHtml(d.name||'???')+'</span><span class="tm">'+Number(d.time).toFixed(1)+'秒</span>';
           rankList.appendChild(li);
